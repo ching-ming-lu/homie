@@ -74,6 +74,7 @@ window.__T = {
   utter: () => currentUtterance,
   version: () => APP_VERSION,
   lastCost: () => lastCost,
+  lastTiming: () => lastTiming,
   wordMode: () => wordMode,
   shadow: () => shadowState,
   setTruncated: (v) => { lastResponseTruncated = v; },
@@ -870,6 +871,18 @@ check('Gemini：依用量（含思考 token）算花費', Math.abs(T.lastCost() 
 let usage = JSON.parse(win.localStorage.getItem('homie_usage'));
 const mk1 = Object.keys(usage)[0];
 check('記入本月花費與次數', usage[mk1].calls === 1 && Math.abs(usage[mk1].usd - gCost) < 1e-12);
+// 速度紀錄（v0.19.2）
+const tm1 = T.lastTiming();
+check('記下等待秒數與全部秒數', tm1 && tm1.wait >= 0 && tm1.total >= tm1.wait, JSON.stringify(tm1));
+check('Gemini 記下思考 token', tm1 && tm1.thoughts === 500);
+const tmLog = JSON.parse(win.localStorage.getItem('homie_timing') || '[]');
+check('速度紀錄存進 localStorage', tmLog.length >= 1 && tmLog[tmLog.length - 1].model === 'gemini-3.8-flash');
+const cn = win.costNote();
+check('結果下方顯示花費與秒數', cn && cn.textContent.includes('💰') && cn.textContent.includes('秒開始回答') && cn.textContent.includes('思考 500 tokens'), cn && cn.textContent);
+win.localStorage.setItem('homie_timing', JSON.stringify(Array.from({ length: 35 }, (_, i) => ({ t: i, model: 'm', wait: 2, total: 4, thoughts: 0 }))));
+T.lastTiming() && T.setProvider('gemini');
+await T.callReal('p', [], null);
+check('速度紀錄只留最近 30 筆', JSON.parse(win.localStorage.getItem('homie_timing')).length === 30);
 // Claude 用量
 win.localStorage.setItem('homie_claude_key', 'sk-ant-test');
 T.setProvider('claude'); win.switchProvider('claude', true);
@@ -892,9 +905,10 @@ await T.callReal('p', [], null);
 check('OpenAI：要求串流附上用量', oaBody.stream_options && oaBody.stream_options.include_usage === true);
 check('OpenAI：依用量算花費（預設 GPT-6.1 Terra）', oaBody.model === 'gpt-6.1-terra' && Math.abs(T.lastCost() - (3000 * 1 + 600 * 5) / 1e6) < 1e-12, String(T.lastCost()));
 usage = JSON.parse(win.localStorage.getItem('homie_usage'));
-check('本月累計 3 次', usage[mk1].calls === 3);
+check('本月累計 4 次（含速度紀錄測試那次）', usage[mk1].calls === 4);
 win.renderUsage();
-check('設定裡顯示本月花費', doc.getElementById('usageText').textContent.includes('本月約 NT$') && doc.getElementById('usageText').textContent.includes('3 次'));
+check('設定裡顯示最近幾次的平均速度', doc.getElementById('usageText').textContent.includes('最近 10 次平均：等'));
+check('設定裡顯示本月花費', doc.getElementById('usageText').textContent.includes('本月約 NT$') && doc.getElementById('usageText').textContent.includes('4 次'));
 check('台幣顯示格式', win.fmtTwd(0.0016) === 'NT$0.05' && win.fmtTwd(0.2) === 'NT$6.4' && win.fmtTwd(1) === 'NT$32');
 T.setProvider('gemini'); win.switchProvider('gemini', true);
 

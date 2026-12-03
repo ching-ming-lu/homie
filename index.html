@@ -657,7 +657,7 @@
 
   <section class="set-sec">
     <h3>💰 花費</h3>
-    <div id="usageText" style="font-size:15px"></div>
+    <div id="usageText" style="font-size:15px;white-space:pre-line"></div>
     <p class="set-hint">依 API 回傳的用量和公告單價估算（匯率以 32 計），不含 AI 語音；實際金額以供應商帳單為準。</p>
   </section>
 
@@ -740,7 +740,7 @@
 <script>
 // ===== 版本 =====
 // 每次發版要同步：這裡、sw.js 的 CACHE、CHANGELOG.md 最上面那版（test_homie.mjs 會檢查三者一致）
-const APP_VERSION = 'v0.19.1';
+const APP_VERSION = 'v0.19.2';
 
 // ===== STATE =====
 let hwImages = [], rdImages = [];
@@ -1275,8 +1275,19 @@ async function callAI(prompt, images, onChunk, signal) {
     return null;
   }
   const fn = { gemini: callGemini, claude: callClaude, openai: callOpenAI }[currentProvider];
-  const out = await fn(prompt, images, key, onChunk, signal);
+  // 計時：按下去到第一個字出現（含上傳照片、AI 思考），以及全部完成
+  const t0 = performance.now();
+  let tFirst = null;
+  lastTiming = null;
+  const timedChunk = (full) => {
+    if (tFirst === null) tFirst = performance.now();
+    if (onChunk) onChunk(full);
+  };
+  const out = await fn(prompt, images, key, timedChunk, signal);
+  const tEnd = performance.now();
+  lastTiming = { wait: ((tFirst ?? tEnd) - t0) / 1000, total: (tEnd - t0) / 1000, thoughts: lastUsage?.thoughts ?? null };
   recordUsage(getSelectedModel());
+  recordTiming(getSelectedModel());
   return out;
 }
 
@@ -1360,7 +1371,7 @@ async function callGemini(prompt, images, key, onChunk, signal) {
     }
     if (cand?.finishReason === 'MAX_TOKENS') lastResponseTruncated = true;
     const um = d.usageMetadata;   // 用量是累計值，最後一段最準
-    if (um) lastUsage = { input: um.promptTokenCount || 0, output: (um.candidatesTokenCount || 0) + (um.thoughtsTokenCount || 0) };
+    if (um) lastUsage = { input: um.promptTokenCount || 0, output: (um.candidatesTokenCount || 0) + (um.thoughtsTokenCount || 0), thoughts: um.thoughtsTokenCount || 0 };
     if (added && onChunk) onChunk(full);
   });
   return full;
@@ -2285,6 +2296,23 @@ function fmtUsd(usd) {
 const USD_TWD = 32;   // 粗估匯率
 let lastUsage = null;  // 這次呼叫的 { input, output } tokens
 let lastCost = null;   // 這次呼叫約多少美元
+let lastTiming = null; // 這次呼叫的 { wait, total, thoughts }：等多久才出第一個字、全部幾秒、思考 token
+
+// 最近 30 次的速度紀錄，用來判斷變慢是 AI 想太久還是服務本身慢
+function recordTiming(model) {
+  if (!lastTiming) return;
+  let arr = [];
+  try { arr = JSON.parse(lsGet('homie_timing', '[]')) || []; } catch (e) {}
+  arr.push({ t: Date.now(), model, wait: +lastTiming.wait.toFixed(1), total: +lastTiming.total.toFixed(1), thoughts: lastTiming.thoughts });
+  lsSet('homie_timing', JSON.stringify(arr.slice(-30)));
+}
+
+function timingText(t) {
+  if (!t) return '';
+  let s = `⏱ 等 ${t.wait.toFixed(1)} 秒開始回答・共 ${t.total.toFixed(1)} 秒`;
+  if (t.thoughts) s += `・思考 ${t.thoughts.toLocaleString()} tokens`;
+  return s;
+}
 
 function monthKey(d = new Date()) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; }
 
@@ -2305,10 +2333,10 @@ function fmtTwd(usd) {
 }
 
 function costNote() {
-  if (lastCost == null) return null;
+  if (lastCost == null && !lastTiming) return null;
   const n = document.createElement('div');
   n.className = 'cost-note';
-  n.textContent = `💰 這次約 ${fmtTwd(lastCost)}`;
+  n.textContent = [lastCost != null ? `💰 這次約 ${fmtTwd(lastCost)}` : '', timingText(lastTiming)].filter(Boolean).join('　');
   return n;
 }
 
@@ -2322,6 +2350,13 @@ function renderUsage() {
   const prev = u[monthKey(prevD)];
   el.textContent = cur ? `本月約 ${fmtTwd(cur.usd)}（${cur.calls} 次 AI 分析）` : '本月還沒有使用紀錄';
   if (prev) el.textContent += `・上個月約 ${fmtTwd(prev.usd)}`;
+  let tm = [];
+  try { tm = JSON.parse(lsGet('homie_timing', '[]')) || []; } catch (e) {}
+  const recent = tm.slice(-10);
+  if (recent.length) {
+    const avg = k => recent.reduce((a, r) => a + (r[k] || 0), 0) / recent.length;
+    el.textContent += `\n最近 ${recent.length} 次平均：等 ${avg('wait').toFixed(1)} 秒開始回答、共 ${avg('total').toFixed(1)} 秒`;
+  }
 }
 
 // ===== 解題結果分享成圖片 =====
